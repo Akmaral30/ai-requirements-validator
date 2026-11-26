@@ -55,6 +55,8 @@ python -m agent --input examples/sample_requirements.pdf --output output/sample_
 GEMINI_MODEL=gemini-3.8-flash
 ```
 
+Чтобы в паспорте отчёта стояло имя участника, укажите его в `.env`: `REPORT_AUTHOR=Имя Фамилия`.
+
 Если упираетесь в лимиты бесплатного тарифа, поставьте `gemini-3.5-flash-lite`. Текущие лимиты своего
 проекта можно посмотреть в AI Studio → Rate limits. Все параметры модели — в `.env.example`.
 

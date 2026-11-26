@@ -40,6 +40,7 @@ class Settings:
     api_key: str | None
     model: str
     fallback_model: list[str] | None = None  # одна или несколько через запятую
+    report_author: str | None = None  # кто запускал прогон — строка «Участник» в паспорте
     batch_size: int = 5
     request_interval_sec: float = 4.0
     max_retries: int = 5
@@ -58,6 +59,7 @@ def load_settings() -> Settings:
     return Settings(
         api_key=(os.getenv("GEMINI_API_KEY") or "").strip() or None,
         model=(os.getenv("GEMINI_MODEL") or "").strip() or DEFAULT_MODEL,
+        report_author=(os.getenv("REPORT_AUTHOR") or "").strip() or None,
         fallback_model=[m.strip() for m in (os.getenv("GEMINI_FALLBACK_MODEL") or "").split(",") if m.strip()] or None,
         batch_size=max(1, _int("BATCH_SIZE", 5)),
         request_interval_sec=max(0.0, _float("REQUEST_INTERVAL_SEC", 4.0)),

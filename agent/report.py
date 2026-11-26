@@ -35,6 +35,7 @@ def build_report(
     llm_calls: int | str = "—",
     quote_retries: int = 2,
     skipped_blocks: int = 0,
+    author: str | None = None,
     run_date: datetime | None = None,
 ) -> str:
     env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), undefined=StrictUndefined,
@@ -59,7 +60,7 @@ def build_report(
         doc=doc, input_name=Path(doc.path).name,
         run_date=(run_date or datetime.now().astimezone()).strftime("%d.%m.%Y %H:%M %Z").strip(),
         model=model, version=version, llm_calls=llm_calls, quote_retries=quote_retries,
-        skipped_blocks=skipped_blocks,
+        skipped_blocks=skipped_blocks, author=author,
         reqs=reqs, req_by_id={r.req_id: r for r in reqs}, items=items, set_res=set_res,
         dropped=dropped, s=summary, locate=locate,
         criteria_titles={k: v[0] for k, v in ITEM_CRITERIA.items()},

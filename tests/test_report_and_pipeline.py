@@ -212,3 +212,18 @@ def test_conflict_pass_in_full_report(report_text):
     assert "**REQ-002 (П-3), REQ-004 (АГ-01)**" in sec
     assert sec.count("**REQ-001 (П-2), REQ-003 (П-7)**") == 1  # повтор схлопнулся
     assert "| Не считались требованиями |" in report_text
+
+
+def test_author_in_passport(example_md):
+    doc = read_document(str(example_md))
+    with_author = build_report(doc, [], [], None, [], model="m", version="v", author="Акмарал")
+    assert "| Участник | Акмарал |" in with_author.split("\n## 2. ")[0]
+    without = build_report(doc, [], [], None, [], model="m", version="v")
+    assert "| Участник |" not in without
+
+
+def test_author_from_env(monkeypatch):
+    from agent.config import load_settings
+
+    monkeypatch.setenv("REPORT_AUTHOR", "  Акмарал ")
+    assert load_settings().report_author == "Акмарал"

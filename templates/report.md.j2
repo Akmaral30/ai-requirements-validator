@@ -12,6 +12,9 @@
 | :--- | :--- |
 | Документ | {{ doc.title | cell }} |
 | Файл | `{{ input_name }}` (формат {{ doc.format | upper }}) |
+{% if author %}
+| Участник | {{ author | cell }} |
+{% endif %}
 | Дата и время прогона | {{ run_date }} |
 | Модель | {{ model }} (temperature = 0) |
 | Версия агента | {{ version }} |
