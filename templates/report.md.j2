@@ -1,0 +1,185 @@
+{% macro reqref(ids) -%}
+{%- for rid in ids %}{{ rid }}{% if req_by_id.get(rid) %} ({{ req_by_id[rid].doc_id }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor -%}
+{%- endmacro %}
+{% macro reqloc(ids) -%}
+{%- for rid in ids %}{% if req_by_id.get(rid) %}{{ rid }}: {{ req_by_id[rid].location }}{% if not loop.last %}; {% endif %}{% endif %}{% endfor -%}
+{%- endmacro %}
+# Отчёт о проверке требований: «{{ doc.title }}»
+
+## 1. Паспорт прогона
+
+| Параметр | Значение |
+| :--- | :--- |
+| Документ | {{ doc.title | cell }} |
+| Файл | `{{ input_name }}` (формат {{ doc.format | upper }}) |
+| Дата и время прогона | {{ run_date }} |
+| Модель | {{ model }} (temperature = 0) |
+| Версия агента | {{ version }} |
+| Критерии | ISO/IEC/IEEE 29148:2018 п. 5.2.5 (требование), п. 5.2.6 (набор); IEEE Std 830-1998 п. 4.3 |
+| Запросов к модели | {{ llm_calls }} |
+| Выделено требований | {{ s.total_requirements }} (номера присвоены агентом: {{ s.assigned_ids }}) |
+| Отброшено выводов модели с неподтверждённой цитатой | {{ dropped | length }}{% if dropped %} (см. приложение){% endif %} |
+
+Все цитаты в отчёте проверены кодом: каждая дословно найдена в исходном документе.
+
+## 2. Как агент нарезал требования
+
+Номера вида «АГ-NN» присвоены агентом: в документе у этих требований номера нет; для них приведена цитата.
+
+| ID в отчёте | ID в документе | Краткая формулировка | Место в документе | Цитата (для присвоенных номеров) |
+| :--- | :--- | :--- | :--- | :--- |
+{% for r in reqs %}
+| {{ r.req_id }} | {{ r.doc_id | cell }}{% if r.doc_id_assigned %} *(присвоен агентом)*{% endif %} | {{ r.summary | cell }} | {{ r.location | cell }} | {% if r.doc_id_assigned %}«{{ r.quote | cell }}»{% else %}—{% endif %} |
+{% endfor %}
+{% if not reqs %}
+| — | — | Требования не выделены | — | — |
+{% endif %}
+
+## 3. Проверка каждого требования
+
+Обозначения: ✅ выполнен, ❌ нарушен, ❔ нельзя оценить.
+
+{% for item in items %}
+{% set r = item.requirement %}
+### {{ r.req_id }} — {{ r.doc_id }}{% if r.doc_id_assigned %} (номер присвоен агентом){% endif %}
+
+**Место:** {{ r.location }}
+**Цитата:** «{{ r.quote }}»
+
+| Критерий | Результат | Обоснование |
+| :--- | :---: | :--- |
+{% for c in item.criteria %}
+| {{ criteria_titles[c.criterion] }} | {{ status_icon[c.status] }} {{ c.status }} | {{ c.rationale | cell }} |
+{% endfor %}
+
+{% set viol = item.criteria | selectattr("status", "equalto", "нарушен") | list %}
+{% if viol %}
+**Нарушения:**
+
+{% for c in viol %}
+{{ loop.index }}. **{{ criteria_titles[c.criterion] }}** — {{ c.severity }}.
+   - Фрагмент: «{{ c.problem_quote }}» ({{ locate(c.problem_quote, r) }})
+   - Проблема: {{ c.rationale }}
+   - Как исправить: {{ c.fix }}
+{% endfor %}
+{% else %}
+Нарушений не найдено.
+{% endif %}
+
+{% endfor %}
+{% if not items %}
+Проверка не выполнялась: требования не выделены.
+{% endif %}
+
+## 4. Проверка всего набора требований
+
+{% if set_res %}
+### 4.1. Свойства набора
+
+| Свойство | Результат | Обоснование | Требования | Серьёзность | Как исправить |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+{% for p in set_res.properties %}
+| {{ set_titles[p.property] }} | {{ status_icon[p.status] }} {{ p.status }} | {{ p.rationale | cell }}{% if p.quote %} Фрагмент: «{{ p.quote | cell }}».{% endif %} | {{ reqref(p.req_ids) or "—" }} | {{ p.severity or "—" }} | {{ p.fix | cell or "—" }} |
+{% endfor %}
+
+### 4.2. Противоречащие требования
+
+{% for c in set_res.conflicts %}
+{{ loop.index }}. **{{ reqref(c.req_ids) }}** — {{ c.severity }}.
+   - Фрагменты: «{{ c.quote_a }}» ({{ locate(c.quote_a) }}) ↔ «{{ c.quote_b }}» ({{ locate(c.quote_b) }})
+   - Суть: {{ c.explanation }}
+   - Как исправить: {{ c.fix }}
+{% else %}
+Противоречий не найдено.
+{% endfor %}
+
+### 4.3. Дублирующие требования
+
+{% for d in set_res.duplicates %}
+{{ loop.index }}. **{{ reqref(d.req_ids) }}** — {{ d.explanation }} Места: {{ reqloc(d.req_ids) }}. Как исправить: {{ d.fix }}
+{% else %}
+Дублей не найдено.
+{% endfor %}
+
+### 4.4. Пропущенные области
+
+{% for g in set_res.gaps %}
+{{ loop.index }}. **{{ g.area | capitalize }}** ({{ g.severity }}) — {{ g.description }} Относится к: {{ reqref(g.related_req_ids) }}. Что добавить: {{ g.fix }}
+{% else %}
+Пропусков не найдено.
+{% endfor %}
+
+### 4.5. Неопределённые термины
+
+{% for t in set_res.undefined_terms %}
+{{ loop.index }}. «{{ t.term }}» ({{ locate(t.term) }}) — {{ t.explanation }} Встречается в: {{ reqref(t.req_ids) }}. Как исправить: {{ t.fix }}
+{% else %}
+Неопределённых терминов не найдено.
+{% endfor %}
+
+### 4.6. Разнобой в терминологии
+
+{% for t in set_res.terminology %}
+{{ loop.index }}. {% for v in t.variants %}«{{ v }}»{% if not loop.last %} / {% endif %}{% endfor %} — {{ t.explanation }} Требования: {{ reqref(t.req_ids) }}. Как исправить: {{ t.fix }}
+{% else %}
+Разнобоя в терминологии не найдено.
+{% endfor %}
+{% else %}
+Проверка набора не выполнялась: требования не выделены.
+{% endif %}
+
+## 5. Сводка
+
+- Требований выделено: **{{ s.total_requirements }}** (из них с номером, присвоенным агентом: {{ s.assigned_ids }}).
+- Нарушений критериев отдельных требований: **{{ s.item_violations }}**; оценок «нельзя оценить»: {{ s.not_assessable }}.
+- Замечаний к набору целиком: **{{ s.set_findings }}**.
+- По серьёзности (все замечания): критичных — **{{ s.by_severity["критичный"] }}**, существенных — **{{ s.by_severity["существенный"] }}**, незначительных — **{{ s.by_severity["незначительный"] }}**.
+
+**Нарушения по критериям отдельных требований (ISO 29148 п. 5.2.5):**
+
+| Критерий | Нарушений |
+| :--- | ---: |
+{% for title, n in s.by_criterion.items() %}
+| {{ title }} | {{ n }} |
+{% endfor %}
+
+**Критичные дефекты** (все критичные замечания, а также существенные непроверяемые, противоречивые и неполные формулировки):
+
+{% for group, title in [("непроверяемые", "Непроверяемые формулировки"), ("противоречивые", "Противоречивые формулировки"), ("неполные", "Неполные формулировки"), ("прочие", "Прочие критичные дефекты")] %}
+*{{ title }}:*
+{% for f in s.critical[group] %}
+- {{ reqref(f.req_ids) }} — {{ f.category }} ({{ f.severity }}){% if f.quotes %}: {% for q in f.quotes %}«{{ q }}»{% if not loop.last %} ↔ {% endif %}{% endfor %}{% endif %}. {{ f.problem }}
+{% else %}
+- нет
+{% endfor %}
+
+{% endfor %}
+## 6. Итог
+
+**Можно ли начинать разработку и тестирование: {{ s.verdict | upper }}.**
+
+{{ s.verdict_reason }}
+
+**Что исправить в первую очередь:**
+
+{% for f in s.priorities %}
+{{ loop.index }}. [{{ f.severity }}] {{ reqref(f.req_ids) }} — {{ f.category }}. {{ f.fix }}
+{% else %}
+Критичных и существенных замечаний нет.
+{% endfor %}
+{% if s.priorities_total > s.priorities | length %}
+
+Показаны первые {{ s.priorities | length }} из {{ s.priorities_total }} пунктов (критичные и существенные, нарушения одного требования объединены); остальные — в разделах 3 и 4.
+{% endif %}
+{% if dropped %}
+
+## Приложение. Отброшенные выводы модели
+
+Эти выводы модель привела с цитатами, которых нет в документе (проверено кодом, сделано {{ quote_retries }} перезапрос(а)). В отчёт они не вошли.
+
+| Этап | Где | Цитата модели |
+| :--- | :--- | :--- |
+{% for d in dropped %}
+| {{ d.stage }} | {{ d.where | cell }} | «{{ d.quote | cell }}» |
+{% endfor %}
+{% endif %}

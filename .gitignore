@@ -1,0 +1,21 @@
+# Секреты: любые .env-файлы (.env, .envy, .env.local…), кроме примера
+.env*
+!.env.example
+
+# Документ организаторов и итоговые отчёты не коммитим
+input/
+output/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
