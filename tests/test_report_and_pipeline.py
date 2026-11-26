@@ -54,6 +54,11 @@ def full_handler(prompt: str, schema: dict):
         return item_answer(prompt)
     if kind == "set":
         return set_answer(prompt)
+    if kind == "conflicts":
+        return {"conflicts": [{"req_ids": ["REQ-002", "REQ-004"], "quote_a": "быстро обрабатывать",
+                               "quote_b": "мгновенно в 100% случаев", "explanation": "Разная скорость.",
+                               "severity": "существенный", "fix": "Указать одно время."},
+                              set_answer()["conflicts"][0]]}  # повтор — должен схлопнуться
     raise AssertionError(kind)
 
 
@@ -199,3 +204,11 @@ def test_priorities_group_by_requirement_and_skip_covered():
         ("Проверяемость, Однозначность", ["REQ-002"]),
     ]
     assert lines[1].fix == "fix-проверяемость"
+
+
+def test_conflict_pass_in_full_report(report_text):
+    sec = report_text.split("\n## 4. ")[1].split("\n## 5. ")[0]
+    assert sec.count("— критичный.") + sec.count("— существенный.") >= 2
+    assert "**REQ-002 (П-3), REQ-004 (АГ-01)**" in sec
+    assert sec.count("**REQ-001 (П-2), REQ-003 (П-7)**") == 1  # повтор схлопнулся
+    assert "| Не считались требованиями |" in report_text

@@ -204,3 +204,11 @@ def test_describe_lists_both_models():
     c.generate("p", system="s", schema={})
     c.generate("p", system="s", schema={})
     assert c.describe().startswith("gemini-test — 1 запрос(ов), gemini-lite — 1 запрос(ов) (запасная")
+
+
+def test_quote_glued_with_slash():
+    idx = QuoteIndex("**403.** Доступ запрещен.\nДля чужой карты возвращается 404. Ответ: Да / Нет")
+    assert idx.contains("403. Доступ запрещен. / Для чужой карты возвращается 404.")
+    assert idx.contains("Ответ: Да / Нет")                       # « / » внутри документа
+    assert not idx.contains("Для чужой карты возвращается 404. / 403. Доступ запрещен.")  # не по порядку
+    assert not idx.contains("403. Доступ запрещен. / выдумка")

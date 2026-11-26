@@ -9,7 +9,7 @@ from .llm import LLMClient, ask_json, log
 from .prompts import render
 from .quotes import QuoteIndex
 from .readers import Document
-from .schemas import DroppedFinding, Requirement, SetCheckResponse, SetPropertyResult
+from .schemas import Conflict, ConflictsResponse, DroppedFinding, Requirement, SetCheckResponse, SetPropertyResult
 
 CODES = list(SET_CRITERIA)
 
@@ -113,6 +113,64 @@ def _drop_unconfirmed(resp: SetCheckResponse, index: QuoteIndex) -> tuple[SetChe
                                    "undefined_terms": terms, "terminology": terminology}), dropped
 
 
+def _conflict_key(c: Conflict) -> frozenset[str]:
+    return frozenset(c.req_ids)
+
+
+def find_conflicts(
+    doc: Document, reqs: list[Requirement], llm: LLMClient, settings: Settings, system: str,
+) -> tuple[list[Conflict], list[DroppedFinding]]:
+    """Отдельный проход: только поиск противоречий между требованиями."""
+    log("Поиск противоречий (отдельный проход)")
+    index = QuoteIndex(doc.raw_text)
+    known = {r.req_id for r in reqs}
+    prompt = render("check_conflicts", title=doc.title,
+                    document=document_context(doc, settings.doc_context_chars),
+                    requirements=format_requirements(reqs))
+
+    def validate(resp: ConflictsResponse) -> list[str]:
+        p = []
+        for c in resp.conflicts:
+            if len(set(c.req_ids)) != 2:
+                p.append(f"противоречие {c.req_ids}: нужно ровно два разных REQ")
+            bad = [i for i in c.req_ids if i not in known]
+            if bad:
+                p.append(f"неизвестные REQ-идентификаторы: {', '.join(bad)}; используй только из списка")
+        return p
+
+    def unconfirmed(resp: ConflictsResponse) -> list[Conflict]:
+        return [c for c in resp.conflicts if not (index.contains(c.quote_a) and index.contains(c.quote_b))]
+
+    resp = ask_json(llm, prompt, ConflictsResponse, system=system,
+                    max_attempts=settings.max_retries, validate=validate)
+    for _ in range(settings.quote_retries):
+        bad = unconfirmed(resp)
+        if not bad:
+            break
+        log(f"  ! {len(bad)} противоречий с неподтверждёнными цитатами — перезапрашиваю")
+        listing = "\n".join(f"- {'/'.join(c.req_ids)}: «{c.quote_a}» / «{c.quote_b}»" for c in bad)
+        resp = ask_json(llm, prompt + render("fix_check_quotes", bad=listing), ConflictsResponse,
+                        system=system, max_attempts=settings.max_retries, validate=validate)
+    dropped = [DroppedFinding(stage="поиск противоречий", where=f"противоречие {' и '.join(c.req_ids)}",
+                              quote=f"{c.quote_a} / {c.quote_b}") for c in unconfirmed(resp)]
+    for d in dropped:
+        log(f"  ! {d.where}: цитата не найдена, вывод отброшен")
+    bad_ids = {id(c) for c in unconfirmed(resp)}
+    return [c for c in resp.conflicts if id(c) not in bad_ids], dropped
+
+
+def merge_conflicts(first: list[Conflict], second: list[Conflict]) -> list[Conflict]:
+    """Объединить без повторов: одна пара требований — одно противоречие."""
+    seen: set[frozenset[str]] = set()
+    out: list[Conflict] = []
+    for c in first + second:
+        key = _conflict_key(c)
+        if key not in seen:
+            seen.add(key)
+            out.append(c)
+    return out
+
+
 def check_set(
     doc: Document, reqs: list[Requirement], llm: LLMClient, settings: Settings, system: str,
 ) -> tuple[SetCheckResponse, list[DroppedFinding]]:
@@ -133,6 +191,14 @@ def check_set(
         resp = ask_json(llm, prompt + render("fix_check_quotes", bad=listing), SetCheckResponse,
                         system=system, max_attempts=settings.max_retries, validate=validate)
     resp, dropped = _drop_unconfirmed(resp, index)
+
+    extra, dropped2 = find_conflicts(doc, reqs, llm, settings, system)
+    merged = merge_conflicts(resp.conflicts, extra)
+    added = len(merged) - len(resp.conflicts)
+    if added:
+        log(f"  Отдельный проход нашёл ещё противоречий: {added}")
+    resp = resp.model_copy(update={"conflicts": merged})
+    dropped += dropped2
     order = {c: i for i, c in enumerate(CODES)}
     resp.properties.sort(key=lambda x: order[x.property])
     return resp, dropped

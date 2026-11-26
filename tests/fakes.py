@@ -31,6 +31,8 @@ def schema_kind(schema: dict) -> str:
         return "segment"
     if "results" in props:
         return "items"
+    if props == {"conflicts"}:
+        return "conflicts"
     if "conflicts" in props:
         return "set"
     return "unknown"

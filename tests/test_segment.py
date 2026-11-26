@@ -144,3 +144,26 @@ def test_segment_strips_pdf_bullet_from_quote(example_pdf):
 
     reqs, _ = segment(doc, FakeLLM(handler), SETTINGS, system="s")
     assert reqs[0].quote == "П-5. Перевод подтверждается одноразовым кодом из SMS."
+
+
+def test_template_checklist_rows_are_skipped(tmp_path):
+    from agent.segment import is_template_row
+
+    f = tmp_path / "r.md"
+    f.write_text(
+        "## Ревью\n\n| Проверка | Создано | Проверено | Примечания |\n| :--- | :--- | :--- | :--- |\n"
+        "| Требование можно протестировать | Да / Нет | Да / Нет | |\n"
+        "| Есть схема отката | Да / Нет / Не требуется | Да / Нет / Не требуется | При невозможности — скрыть |\n"
+        "| | | | |\n"
+        "| `amount` | integer | Да | Порог в тенге |\n", encoding="utf-8")
+    doc = read_document(str(f))
+    assert [is_template_row(b) for b in doc.blocks] == [True, True, True, False]
+
+    seen = []
+
+    def handler(prompt, schema):
+        seen.append(prompt)
+        return {"requirements": []}
+
+    segment(doc, FakeLLM(handler), SETTINGS, system="s")
+    assert "amount" in seen[0] and "Есть схема отката" not in seen[0]

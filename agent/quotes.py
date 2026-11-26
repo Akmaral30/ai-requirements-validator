@@ -48,7 +48,14 @@ class QuoteIndex:
         parts = [p for p in parts if p]
         if not parts or sum(len(p) for p in parts) < MIN_QUOTE_LEN:
             return False
-        return self._in_order(parts)
+        if self._in_order(parts):
+            return True
+        # модель иногда склеивает два фрагмента через « / »: каждый должен быть в тексте, по порядку
+        if " / " in quote:
+            pieces = [normalize(x).strip(_EDGE) for x in _ELLIPSIS.split(quote.replace(" / ", " … "))]
+            pieces = [x for x in pieces if x]
+            return len(pieces) > 1 and all(len(x) >= MIN_QUOTE_LEN for x in pieces) and self._in_order(pieces)
+        return False
 
     def contains_term(self, term: str) -> bool:
         """Термин или аббревиатура: допускаются 2 символа, но только как отдельное слово."""

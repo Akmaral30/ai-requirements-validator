@@ -21,6 +21,21 @@ def _id_key(value: str) -> str:
     return re.sub(r"[\s.)]+$", "", v).replace("‑", "-").casefold()
 
 
+_OPTION = r"(?:да|нет|не требуется|н/?а|n/?a|yes|no)"
+_OPTIONS_CELL = re.compile(rf"^{_OPTION}(?:\s*/\s*{_OPTION})+$", re.I)  # «Да / Нет / Не требуется»
+
+
+def is_template_row(block: Block) -> bool:
+    """Незаполненная строка шаблона: все ячейки пустые или в двух и более — только варианты выбора."""
+    if block.kind != "table_row":
+        return False
+    cells = [c.strip() for c in block.text.strip().strip("|").split("|")]
+    filled = [c for c in cells if c]
+    if not filled:
+        return True
+    return sum(1 for c in filled if _OPTIONS_CELL.match(c)) >= 2
+
+
 def chunk_blocks(blocks: list[Block], max_chars: int) -> list[list[Block]]:
     """Делит блоки на куски не длиннее max_chars, не разрывая блоки."""
     chunks: list[list[Block]] = []
@@ -105,7 +120,11 @@ def segment(doc: Document, llm: LLMClient, settings: Settings, system: str
             ) -> tuple[list[Requirement], list[DroppedFinding]]:
     locator = _Locator(doc)
     dropped: list[DroppedFinding] = []
-    chunks = chunk_blocks(doc.blocks, settings.segment_chunk_chars)
+    blocks = [b for b in doc.blocks if not is_template_row(b)]
+    skipped = len(doc.blocks) - len(blocks)
+    if skipped:
+        log(f"  Пропущено незаполненных строк шаблона (чек-листы, подписи): {skipped}")
+    chunks = chunk_blocks(blocks, settings.segment_chunk_chars)
     found: list[SegmentItem] = []
     for n, chunk in enumerate(chunks, start=1):
         log(f"Нарезка: фрагмент {n}/{len(chunks)} (блоки B{chunk[0].id}–B{chunk[-1].id})")

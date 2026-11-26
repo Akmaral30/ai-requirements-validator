@@ -60,9 +60,17 @@ def _validator(batch: list[Requirement]):
     return validate
 
 
+# Нарушение оформления (нет номера, не та конструкция) не мешает разработке и тестированию,
+# поэтому выше «незначительного» его не поднимаем, что бы ни ответила модель.
+MAX_SEVERITY = {"conforming": "незначительный"}
+
+
 def _clean(c: CriterionResult) -> CriterionResult:
     if c.status != "нарушен":
         return c.model_copy(update={"problem_quote": "", "severity": "", "fix": ""})
+    cap = MAX_SEVERITY.get(c.criterion)
+    if cap and c.severity != cap:
+        return c.model_copy(update={"severity": cap})
     return c
 
 

@@ -10,7 +10,7 @@ from agent.config import Settings
 from agent.criteria import ITEM_CRITERIA
 from agent.errors import LLMError
 from agent.readers import read_document
-from fakes import FakeLLM
+from fakes import FakeLLM, schema_kind
 from samples import bad, item_answer, make_reqs, set_answer
 
 SETTINGS = Settings(api_key=None, model="fake", batch_size=2, max_retries=3, quote_retries=1)
@@ -103,11 +103,24 @@ def test_set_check_happy_path(doc):
     assert not dropped
 
 
+def _set_llm(set_answers, conflicts=None):
+    """Поддельная модель: общая проверка набора отвечает по очереди из set_answers,
+    отдельный проход противоречий — из conflicts (по умолчанию — ничего не нашёл)."""
+    it = iter(set_answers)
+    cit = iter(conflicts or [])
+
+    def handler(p, s):
+        if schema_kind(s) == "conflicts":
+            return next(cit, {"conflicts": []})
+        return copy.deepcopy(next(it))
+
+    return FakeLLM(handler)
+
+
 def test_set_check_rejects_unknown_req_ids(doc):
     answers = [set_answer(), set_answer()]
     answers[0]["gaps"][0]["related_req_ids"] = ["REQ-999"]
-    it = iter(answers)
-    llm = FakeLLM(lambda p, s: next(it))
+    llm = _set_llm(answers)
     check_set(doc, make_reqs(), llm, SETTINGS, system="s")
     assert "REQ-999" in llm.prompts[1]
 
@@ -115,8 +128,7 @@ def test_set_check_rejects_unknown_req_ids(doc):
 def test_set_check_conflict_requires_two_reqs(doc):
     answers = [set_answer(), set_answer()]
     answers[0]["conflicts"][0]["req_ids"] = ["REQ-001"]
-    it = iter(answers)
-    llm = FakeLLM(lambda p, s: next(it))
+    llm = _set_llm(answers)
     check_set(doc, make_reqs(), llm, SETTINGS, system="s")
     assert "ровно два разных REQ" in llm.prompts[1]
 
@@ -125,11 +137,40 @@ def test_set_check_drops_unconfirmed_quotes(doc):
     ans = set_answer()
     ans["conflicts"][0]["quote_b"] = "лимит 1 000 000 ₸"
     ans["undefined_terms"][0]["term"] = "Платиновый статус"
-    llm = FakeLLM(lambda p, s: copy.deepcopy(ans))
+    llm = _set_llm([ans, ans])
     res, dropped = check_set(doc, make_reqs(), llm, SETTINGS, system="s")
-    assert len(llm.prompts) == 2  # перезапрос был
+    assert len(llm.prompts) == 3  # набор + перезапрос + отдельный проход противоречий
     assert res.conflicts == [] and res.undefined_terms == []
     assert {d.where for d in dropped} == {"противоречие REQ-001 и REQ-003", "неопределённый термин"}
+
+
+# ---------- отдельный проход противоречий ----------
+
+def _conflict(a, b, qa, qb):
+    return {"req_ids": [a, b], "quote_a": qa, "quote_b": qb, "explanation": "e",
+            "severity": "критичный", "fix": "f"}
+
+
+def test_conflict_pass_adds_new_and_merges_duplicates(doc):
+    extra = {"conflicts": [
+        _conflict("REQ-003", "REQ-001", "300 000 ₸", "500 000 ₸"),          # та же пара, что в общей проверке
+        _conflict("REQ-002", "REQ-004", "быстро обрабатывать", "мгновенно в 100% случаев"),
+    ]}
+    res, _ = check_set(doc, make_reqs(), _set_llm([set_answer()], [extra]), SETTINGS, system="s")
+    pairs = [frozenset(c.req_ids) for c in res.conflicts]
+    assert pairs == [frozenset({"REQ-001", "REQ-003"}), frozenset({"REQ-002", "REQ-004"})]
+
+
+def test_conflict_pass_validates_and_checks_quotes(doc):
+    bad_ids = {"conflicts": [_conflict("REQ-002", "REQ-777", "быстро обрабатывать", "мгновенно")]}
+    bad_quote = {"conflicts": [_conflict("REQ-002", "REQ-004", "быстро обрабатывать", "выдумка")]}
+    llm = _set_llm([set_answer()], [bad_ids, bad_quote, bad_quote])
+    res, dropped = check_set(doc, make_reqs(), llm, SETTINGS, system="s")
+    conflict_prompts = [p for p in llm.prompts if "найди ВСЕ противоречия" in p]
+    assert "REQ-777" in conflict_prompts[1]                 # повтор из-за неизвестного REQ
+    assert "НЕ найдены в документе" in conflict_prompts[2]  # перезапрос цитат
+    assert len(res.conflicts) == 1                           # осталось только из общей проверки
+    assert any(d.stage == "поиск противоречий" for d in dropped)
 
 
 def test_items_empty_rationale_is_rejected(doc):
@@ -145,3 +186,14 @@ def test_items_empty_rationale_is_rejected(doc):
     llm = FakeLLM(handler)
     check_items(doc, make_reqs()[:1], llm, SETTINGS, system="s")
     assert "пустое обоснование" in llm.prompts[1]
+
+
+def test_conforming_severity_is_capped(doc):
+    def handler(p, s):
+        ans = item_answer(p)
+        ans["results"][0]["criteria"][-1] = bad("conforming", "500 000 ₸", "критичный")
+        return ans
+
+    reports, _ = check_items(doc, make_reqs()[:1], FakeLLM(handler), SETTINGS, system="s")
+    assert reports[0].criteria[-1].status == "нарушен"
+    assert reports[0].criteria[-1].severity == "незначительный"

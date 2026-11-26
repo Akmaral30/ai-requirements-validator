@@ -11,7 +11,7 @@ from .llm import GeminiClient, LLMClient, log
 from .prompts import render
 from .readers import read_document
 from .report import build_report
-from .segment import segment
+from .segment import is_template_row, segment
 from .version import agent_version
 
 
@@ -42,7 +42,8 @@ def run(input_path: str, output_path: str, *, llm: LLMClient | None = None,
 
     report = build_report(doc, reqs, items, set_res, dropped,
                           model=llm.describe() if hasattr(llm, "describe") else llm.model_name, version=agent_version(),
-                          llm_calls=getattr(llm, "calls", "—"), quote_retries=settings.quote_retries)
+                          llm_calls=getattr(llm, "calls", "—"), quote_retries=settings.quote_retries,
+                          skipped_blocks=sum(is_template_row(b) for b in doc.blocks))
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report, encoding="utf-8")

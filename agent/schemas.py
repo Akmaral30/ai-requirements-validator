@@ -85,6 +85,11 @@ class Conflict(BaseModel):
     fix: str
 
 
+class ConflictsResponse(BaseModel):
+    """Ответ отдельного прохода поиска противоречий."""
+    conflicts: list[Conflict]
+
+
 class Duplicate(BaseModel):
     req_ids: list[str] = Field(description="Два или более дублирующих требования")
     explanation: str
