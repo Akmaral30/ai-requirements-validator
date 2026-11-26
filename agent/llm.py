@@ -66,7 +66,7 @@ class GeminiClient:
         request_interval_sec: float = 4.0,
         max_retries: int = 5,
         timeout_sec: float = 180.0,
-        fallback_model: str | None = None,
+        fallback_model: str | list[str] | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if not api_key:
@@ -80,7 +80,10 @@ class GeminiClient:
         self.model_name = model
         self.primary_model = model
         # запасная модель: включается, если основная недоступна после всех повторов (перегрузка, квота)
-        self.fallback_model = fallback_model if fallback_model and fallback_model != model else None
+        # можно одну модель или список: при недоступности агент идёт по нему по порядку
+        chain = [fallback_model] if isinstance(fallback_model, str) else list(fallback_model or [])
+        self.fallback_models = [m for m in dict.fromkeys(x.strip() for x in chain) if m and m != model]
+        self.fallback_model = self.fallback_models[0] if self.fallback_models else None
         self.usage: Counter[str] = Counter()  # успешные ответы по моделям — для паспорта отчёта
         self.request_interval_sec = request_interval_sec
         self.max_retries = max_retries
@@ -155,10 +158,13 @@ class GeminiClient:
                 delay = self._retry_delay(e, attempt)
                 log(f"  ! Сетевая ошибка ({type(e).__name__}), повтор через {delay:.0f} с")
                 self._sleep(delay)
-        if self.fallback_model and self.model_name != self.fallback_model:
+        chain = [self.primary_model, *self.fallback_models]
+        pos = chain.index(self.model_name) if self.model_name in chain else len(chain) - 1
+        if pos + 1 < len(chain):
+            nxt = chain[pos + 1]
             log(f"  ! Модель {self.model_name} недоступна после {self.max_retries} попыток — "
-                f"переключаюсь на запасную {self.fallback_model}")
-            self.model_name = self.fallback_model
+                f"переключаюсь на запасную {nxt}")
+            self.model_name = nxt
             return self.generate(prompt, system=system, schema=schema)
         raise LLMError(f"Gemini не ответил после {self.max_retries} попыток: {last}")
 
@@ -168,8 +174,10 @@ class GeminiClient:
             return self.primary_model
         parts = ", ".join(f"{m} — {n} запрос(ов)" for m, n in self.usage.items())
         if self.primary_model not in self.usage:
-            return (f"{self.fallback_model} — запасная модель: основная {self.primary_model} "
-                    f"была недоступна (перегрузка или квота)")
+            if len(self.usage) == 1:
+                return (f"{next(iter(self.usage))} — запасная модель: основная {self.primary_model} "
+                        f"была недоступна (перегрузка или квота)")
+            return f"{parts} — запасные модели: основная {self.primary_model} была недоступна"
         return f"{parts} (запасная включилась, когда {self.primary_model} была недоступна)"
 
 

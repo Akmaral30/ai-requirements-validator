@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .cache import CachedLLM
 from .check_items import check_items
 from .check_set import check_set
 from .config import Settings, load_settings
@@ -13,6 +14,12 @@ from .readers import read_document
 from .report import build_report
 from .segment import is_template_row, segment
 from .version import agent_version
+
+
+def _calls(llm) -> str | int:
+    calls = getattr(llm, "calls", "—")
+    hits = getattr(llm, "hits", 0)
+    return f"{calls} (ещё {hits} ответов взято из кэша прошлого прогона)" if hits else calls
 
 
 def run(input_path: str, output_path: str, *, llm: LLMClient | None = None,
@@ -29,6 +36,9 @@ def run(input_path: str, output_path: str, *, llm: LLMClient | None = None,
                            max_retries=settings.max_retries,
                            timeout_sec=settings.llm_timeout_sec,
                            fallback_model=settings.fallback_model)
+        # ответы сохраняются рядом с отчётом: оборвавшийся прогон продолжится с места сбоя
+        llm = CachedLLM(llm, Path(output_path).parent / ".cache")
+        log(f"  Кэш ответов модели: {Path(output_path).parent / '.cache'}")
     system = render("system")
 
     reqs, dropped = segment(doc, llm, settings, system)
@@ -42,7 +52,7 @@ def run(input_path: str, output_path: str, *, llm: LLMClient | None = None,
 
     report = build_report(doc, reqs, items, set_res, dropped,
                           model=llm.describe() if hasattr(llm, "describe") else llm.model_name, version=agent_version(),
-                          llm_calls=getattr(llm, "calls", "—"), quote_retries=settings.quote_retries,
+                          llm_calls=_calls(llm), quote_retries=settings.quote_retries,
                           skipped_blocks=sum(is_template_row(b) for b in doc.blocks))
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)

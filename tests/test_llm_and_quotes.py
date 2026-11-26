@@ -212,3 +212,84 @@ def test_quote_glued_with_slash():
     assert idx.contains("Ответ: Да / Нет")                       # « / » внутри документа
     assert not idx.contains("Для чужой карты возвращается 404. / 403. Доступ запрещен.")  # не по порядку
     assert not idx.contains("403. Доступ запрещен. / выдумка")
+
+
+def test_gemini_fallback_chain_goes_in_order():
+    from google.genai import errors
+
+    busy = [errors.APIError(503, {"error": {}})] * 4
+    c, _ = _gemini_with(busy + busy + ['{"ok": 1}'], fallback=["gemini-mid", "gemini-lite"])
+    assert c.generate("p", system="s", schema={}) == '{"ok": 1}'
+    assert c.seen_models == ["gemini-test"] * 4 + ["gemini-mid"] * 4 + ["gemini-lite"]
+    assert c.describe().startswith("gemini-lite — запасная модель")
+
+
+def test_gemini_chain_exhausted_gives_up():
+    from google.genai import errors
+
+    c, _ = _gemini_with([errors.APIError(503, {"error": {}})] * 12, fallback=["gemini-mid", "gemini-lite"])
+    with pytest.raises(LLMError, match="не ответил"):
+        c.generate("p", system="s", schema={})
+    assert c.seen_models.count("gemini-lite") == 4
+
+
+def test_fallback_list_from_env(monkeypatch):
+    from agent.config import load_settings
+
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", " gemini-3.6-flash , gemini-3.5-flash-lite ,")
+    assert load_settings().fallback_model == ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+
+
+# ---------- кэш ответов ----------
+
+def test_cache_resumes_without_new_calls(tmp_path):
+    from agent.cache import CachedLLM
+
+    calls = []
+    inner = FakeLLM(lambda p, s: calls.append(p) or {"answer": p})
+    llm = CachedLLM(inner, tmp_path / ".cache")
+    assert llm.generate("q1", system="s", schema={}) == '{"answer": "q1"}'
+    llm.generate("q2", system="s", schema={})
+
+    again = CachedLLM(FakeLLM(lambda p, s: calls.append(p) or {"answer": "НОВЫЙ"}), tmp_path / ".cache")
+    assert again.generate("q1", system="s", schema={}) == '{"answer": "q1"}'  # из кэша
+    assert again.generate("q3", system="s", schema={}) == '{"answer": "НОВЫЙ"}'  # нового нет — к модели
+    assert calls == ["q1", "q2", "q3"] and again.hits == 1
+
+
+def test_cache_key_depends_on_system_and_schema(tmp_path):
+    from agent.cache import CachedLLM
+
+    n = {"c": 0}
+
+    def handler(p, s):
+        n["c"] += 1
+        return {"n": n["c"]}
+
+    llm = CachedLLM(FakeLLM(handler), tmp_path)
+    a = llm.generate("q", system="s1", schema={})
+    b = llm.generate("q", system="s2", schema={})
+    c = llm.generate("q", system="s1", schema={"type": "object"})
+    assert len({a, b, c}) == 3
+
+
+def test_cache_ignores_broken_file(tmp_path):
+    from agent.cache import CachedLLM
+
+    llm = CachedLLM(FakeLLM(lambda p, s: {"ok": 1}), tmp_path)
+    key = llm._key("q", "s", {})
+    (tmp_path / f"{key}.json").write_text("{битый", encoding="utf-8")
+    assert llm.generate("q", system="s", schema={}) == '{"ok": 1}'
+
+
+def test_cache_describe_counts_cached_models(tmp_path):
+    from google.genai import errors
+    from agent.cache import CachedLLM
+
+    c, _ = _gemini_with([errors.APIError(503, {})] * 4 + ['{"a": 1}'], fallback="gemini-lite")
+    CachedLLM(c, tmp_path).generate("p", system="s", schema={})  # ответила запасная, легло в кэш
+    c2, _ = _gemini_with([], fallback="gemini-lite")
+    again = CachedLLM(c2, tmp_path)
+    again.generate("p", system="s", schema={})  # из кэша, к модели не ходили
+    assert again.hits == 1 and c2.seen_models == []
+    assert again.describe().startswith("gemini-lite — запасная модель")
